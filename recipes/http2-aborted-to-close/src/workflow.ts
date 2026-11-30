@@ -460,16 +460,19 @@ function guardBody(
 			},
 		];
 	}
+	// An expression body may sit on one line, so take the line ending from the
+	// whole file; otherwise CRLF files would get mixed line endings.
+	const newline = body.getRoot().root().text().includes('\r\n') ? '\r\n' : '\n';
 	return [
 		{
 			startPos: start.index,
 			endPos: start.index,
-			insertedText: `{\n${baseIndent}${unit}${guard}\n${baseIndent}${unit}return `,
+			insertedText: `{${newline}${baseIndent}${unit}${guard}${newline}${baseIndent}${unit}return `,
 		},
 		{
 			startPos: end.index,
 			endPos: end.index,
-			insertedText: `;\n${baseIndent}}`,
+			insertedText: `;${newline}${baseIndent}}`,
 		},
 	];
 }
