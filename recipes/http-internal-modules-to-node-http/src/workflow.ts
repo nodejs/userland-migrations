@@ -1,9 +1,4 @@
-import type {
-	Edit,
-	Range,
-	SgNode,
-	SgRoot,
-} from '@codemod.com/jssg-types/main';
+import type { Edit, Range, SgNode, SgRoot } from '@codemod.com/jssg-types/main';
 import type Js from '@codemod.com/jssg-types/langs/javascript';
 import {
 	getNodeImportStatements,
@@ -44,6 +39,113 @@ function warn(root: SgRoot<Js>, node: SgNode<Js>, message: string): void {
 	);
 }
 
+/**
+ * `'node:http'`, quoted the same way as `source`, to keep the file's quote style.
+ */
+function nodeHttpSpecifier(source: SgNode<Js>): string {
+	const quote = source.text().startsWith('"') ? '"' : "'";
+	return `${quote}node:http${quote}`;
+}
+
+/**
+ * Whether the string `str` is a module specifier: the source of an import or
+ * export statement, or the argument of `require()` or `import()`.
+ */
+function isModuleSpecifier(str: SgNode<Js>): boolean {
+	const parent = str.parent();
+	if (!parent) return false;
+	if (parent.is('import_statement') || parent.is('export_statement')) {
+		return true;
+	}
+	if (!parent.is('arguments')) return false;
+
+	const fn = parent.parent()?.field('function');
+	return (
+		!!fn &&
+		(fn.is('import') || (fn.is('identifier') && fn.text() === 'require'))
+	);
+}
+
+/**
+ * Whether a destructuring pattern only takes exports in `exports`. A rest
+ * element (`...rest`) also takes the other exports, so it never qualifies.
+ */
+function destructuresOnlyPublicExports(
+	pattern: SgNode<Js>,
+	exports: ReadonlySet<string>,
+): boolean {
+	if (pattern.find({ rule: { kind: 'rest_pattern' } })) return false;
+
+	const props = pattern.findAll({
+		rule: {
+			any: [
+				{ kind: 'shorthand_property_identifier_pattern' },
+				{ kind: 'pair_pattern' },
+			],
+		},
+	});
+
+	return (
+		props.length > 0 &&
+		props.every((p) => {
+			const key = p.is('pair_pattern')
+				? p.field('key')?.text() || ''
+				: p.text();
+			return exports.has(key);
+		})
+	);
+}
+
+/**
+ * Whether the callback of `import('_http_*').then(callback)` only reads
+ * exports in `exports` from the module object. The module object must be
+ * destructured, or used only as `m.<export>`: any other use, such as passing
+ * `m` along or reading an internal export, means the callback may need more
+ * than `node:http` provides.
+ */
+function callbackUsesOnlyPublicExports(
+	callback: SgNode<Js>,
+	exports: ReadonlySet<string>,
+): boolean {
+	const param =
+		callback.field('parameter') ??
+		callback.field('parameters')?.find({
+			rule: { any: [{ kind: 'identifier' }, { kind: 'object_pattern' }] },
+		});
+	if (!param) return false;
+
+	if (param.is('object_pattern')) {
+		return destructuresOnlyPublicExports(param, exports);
+	}
+	if (!param.is('identifier')) return false;
+
+	const body = callback.field('body');
+	if (!body) return false;
+
+	const name = param.text();
+	const nameRegex = `^${name.replace(/\$/g, '\\$')}$`;
+
+	// `{ m }` passes the whole module object along.
+	if (
+		body.find({
+			rule: { kind: 'shorthand_property_identifier', regex: nameRegex },
+		})
+	) {
+		return false;
+	}
+
+	const refs = body.findAll({ rule: { kind: 'identifier', regex: nameRegex } });
+
+	return (
+		refs.length > 0 &&
+		refs.every((ref) => {
+			const parent = ref.parent();
+			if (!parent?.is('member_expression')) return false;
+			return exports.has(parent.field('property')?.text() ?? '');
+		})
+	);
+}
+
 type SpecifierInfo = {
 	node: SgNode<Js>;
 	text: string;
@@ -77,7 +179,8 @@ export default function transform(root: SgRoot<Js>): string | null {
 		},
 	});
 	for (const frag of allCommons) {
-		const str = frag.parent() ?? frag;
+		const str = frag.parent();
+		if (!str || !isModuleSpecifier(str)) continue;
 		warn(
 			root,
 			str,
@@ -87,6 +190,9 @@ export default function transform(root: SgRoot<Js>): string | null {
 
 	// 1. Process ESM import statements using getNodeImportStatements utility
 	processImportStatements(root, rootNode, edits, linesToRemove, nl);
+
+	// 1.b Process `import type` statements, which getNodeImportStatements skips
+	processTypeImports(root, rootNode, edits);
 
 	// 2. Process ESM export statements (re-exports)
 	processExportStatements(root, rootNode, edits);
@@ -221,6 +327,49 @@ function processImportStatements(
 	);
 }
 
+/**
+ * Handle `import type { IncomingMessage } from '_http_incoming'`.
+ * These only bring in types, so they are not merged with value imports: the
+ * source is replaced when every specifier is a public export, and the
+ * statement is reported otherwise.
+ */
+function processTypeImports(
+	root: SgRoot<Js>,
+	rootNode: SgNode<Js>,
+	edits: Edit[],
+): void {
+	const typeImports = rootNode.findAll({
+		rule: { pattern: 'import type $$$IMPORTS from $SOURCE' },
+	});
+
+	for (const stmt of typeImports) {
+		const sourceNode = stmt.field('source');
+		if (!sourceNode) continue;
+
+		const rawSource =
+			sourceNode.find({ rule: { kind: 'string_fragment' } })?.text() ?? '';
+		const internalMod = getInternalModuleName(rawSource);
+		if (!internalMod) continue;
+
+		const specifiers = stmt.findAll({ rule: { kind: 'import_specifier' } });
+		const allSupported =
+			specifiers.length > 0 &&
+			specifiers.every((spec) =>
+				MODULE_EXPORTS[internalMod].has(spec.field('name')?.text() ?? ''),
+			);
+
+		if (allSupported) {
+			edits.push(sourceNode.replace(nodeHttpSpecifier(sourceNode)));
+		} else {
+			warn(
+				root,
+				stmt,
+				`Type import from '${rawSource}' with internal-only or non-named imports is skipped; review manually (DEP0199)`,
+			);
+		}
+	}
+}
+
 function consolidateImports(
 	imports: ImportStatementInfo[],
 	existingHttp:
@@ -284,7 +433,7 @@ function consolidateImports(
 	const [first, ...rest] = imports;
 
 	if (rest.length === 0 && first.unsupported.length === 0) {
-		edits.push(first.sourceNode.replace("'node:http'"));
+		edits.push(first.sourceNode.replace(nodeHttpSpecifier(first.sourceNode)));
 		return;
 	}
 
@@ -316,7 +465,7 @@ function consolidateImports(
 	}
 
 	if (first.unsupported.length === 0) {
-		edits.push(first.sourceNode.replace("'node:http'"));
+		edits.push(first.sourceNode.replace(nodeHttpSpecifier(first.sourceNode)));
 		const named = first.statement.find({ rule: { kind: 'named_imports' } });
 		if (named) {
 			edits.push(named.replace(`{ ${consolidatedSpecs.join(', ')} }`));
@@ -324,7 +473,7 @@ function consolidateImports(
 	} else {
 		const remaining = first.unsupported.map((u) => u.text).join(', ');
 		const firstSource = first.sourceNode.text();
-		const newStmt = `import { ${remaining} } from ${firstSource};${nl}import { ${consolidatedSpecs.join(', ')} } from 'node:http';`;
+		const newStmt = `import { ${remaining} } from ${firstSource};${nl}import { ${consolidatedSpecs.join(', ')} } from ${nodeHttpSpecifier(first.sourceNode)};`;
 		edits.push(first.statement.replace(newStmt));
 	}
 }
@@ -352,7 +501,15 @@ function processExportStatements(
 		if (!internalMod) continue;
 
 		const specifiers = stmt.findAll({ rule: { kind: 'export_specifier' } });
-		if (specifiers.length === 0) continue;
+		if (specifiers.length === 0) {
+			// `export * from '_http_*'` re-exports internal-only exports too
+			warn(
+				root,
+				stmt,
+				`Re-export of every export of '${rawSource}' is skipped; review manually (DEP0199)`,
+			);
+			continue;
+		}
 
 		const supportedNames: string[] = [];
 		const unsupportedNames: string[] = [];
@@ -374,7 +531,7 @@ function processExportStatements(
 		}
 
 		if (supportedNames.length > 0 && unsupportedNames.length === 0) {
-			edits.push(sourceNode.replace("'node:http'"));
+			edits.push(sourceNode.replace(nodeHttpSpecifier(sourceNode)));
 		} else if (supportedNames.length > 0 && unsupportedNames.length > 0) {
 			warn(
 				root,
@@ -415,7 +572,7 @@ function processRequireCalls(
 				const propName = prop?.text() || '';
 
 				if (MODULE_EXPORTS[mod].has(propName)) {
-					edits.push(stringArg.replace("'node:http'"));
+					edits.push(stringArg.replace(nodeHttpSpecifier(stringArg)));
 				} else {
 					warn(
 						root,
@@ -443,6 +600,16 @@ function processRequireCalls(
 			const namePattern = declarator.field('name');
 
 			if (namePattern?.is('object_pattern')) {
+				// `...rest` takes every other export, internal ones included
+				if (namePattern.find({ rule: { kind: 'rest_pattern' } })) {
+					warn(
+						root,
+						declarator,
+						`Rest element in destructuring from '${rawSource}' is skipped; review manually (DEP0199)`,
+					);
+					continue;
+				}
+
 				const shorthandProps = namePattern.findAll({
 					rule: { kind: 'shorthand_property_identifier_pattern' },
 				});
@@ -482,17 +649,34 @@ function processRequireCalls(
 				}
 
 				if (supportedNames.length > 0 && unsupportedNames.length === 0) {
-					edits.push(stringArg.replace("'node:http'"));
-				} else if (
-					supportedNames.length > 0 &&
-					unsupportedNames.length > 0
-				) {
+					edits.push(stringArg.replace(nodeHttpSpecifier(stringArg)));
+				} else if (supportedNames.length > 0 && unsupportedNames.length > 0) {
 					const declParent = declarator.parent();
-					const kind = declParent?.is('lexical_declaration') ? 'const' : 'var';
-					const newDecl = `${kind} { ${unsupportedNames.join(', ')} } = require(${stringArg.text()});${nl}${kind} { ${supportedNames.join(', ')} } = require('node:http');`;
-					if (declParent) {
-						edits.push(declParent.replace(newDecl));
+					const isDeclaration =
+						declParent?.is('lexical_declaration') ||
+						declParent?.is('variable_declaration');
+					const declaratorCount =
+						declParent
+							?.children()
+							.filter((child) => child.is('variable_declarator')).length ?? 0;
+
+					// Splitting the declaration rewrites all of it, so it must hold
+					// only this declarator: other declarators would be lost.
+					if (!declParent || !isDeclaration || declaratorCount !== 1) {
+						warn(
+							root,
+							declarator,
+							`Destructuring from '${rawSource}' mixes public and internal-only exports in a declaration with several declarators; review manually (DEP0199)`,
+						);
+						continue;
 					}
+
+					// Keep `const`, `let` or `var`, since the bindings may be reassigned.
+					const kind = declParent.is('lexical_declaration')
+						? (declParent.child(0)?.text() ?? 'const')
+						: 'var';
+					const newDecl = `${kind} { ${unsupportedNames.join(', ')} } = require(${stringArg.text()});${nl}${kind} { ${supportedNames.join(', ')} } = require(${nodeHttpSpecifier(stringArg)});`;
+					edits.push(declParent.replace(newDecl));
 				}
 				continue;
 			}
@@ -522,32 +706,24 @@ function processDynamicImports(
 		const declarators = getNodeImportCalls(root, mod);
 
 		for (const declarator of declarators) {
-			const name = declarator.field('name');
-			if (name?.is('object_pattern')) {
-				const props = name.findAll({
-					rule: {
-						any: [
-							{ kind: 'shorthand_property_identifier_pattern' },
-							{ kind: 'pair_pattern' },
-						],
-					},
-				});
-				const allSupported =
-					props.length > 0 &&
-					props.every((p) => {
-						const key =
-							p.is('pair_pattern') ? p.field('key')?.text() || '' : p.text();
-						return MODULE_EXPORTS[mod].has(key);
-					});
+			// `.then(...)` chains are handled below
+			if (!declarator.is('variable_declarator')) continue;
 
-				if (allSupported) {
-					const stringArg = declarator.find({
-						rule: { kind: 'string' },
-					});
-					if (stringArg) {
-						edits.push(stringArg.replace("'node:http'"));
-					}
-				}
+			const name = declarator.field('name');
+			const stringArg = declarator.find({ rule: { kind: 'string' } });
+			if (!name || !stringArg) continue;
+
+			if (
+				name.is('object_pattern') &&
+				destructuresOnlyPublicExports(name, MODULE_EXPORTS[mod])
+			) {
+				edits.push(stringArg.replace(nodeHttpSpecifier(stringArg)));
+			} else {
+				warn(
+					root,
+					declarator,
+					`Dynamic import of '${stringArg.find({ rule: { kind: 'string_fragment' } })?.text() ?? mod}' that is not destructured into public exports only is skipped; review manually (DEP0199)`,
+				);
 			}
 		}
 	}
@@ -576,7 +752,9 @@ function processDynamicImports(
 		const importFn = objectCall.field('function');
 		if (!importFn?.is('import')) continue;
 
-		const stringArg = objectCall.field('arguments')?.find({ rule: { kind: 'string' } });
+		const stringArg = objectCall
+			.field('arguments')
+			?.find({ rule: { kind: 'string' } });
 		if (!stringArg) continue;
 
 		const rawSource =
@@ -585,44 +763,13 @@ function processDynamicImports(
 		if (!internalMod) continue;
 
 		const callback = thenCall.field('arguments')?.child(1);
-		if (!callback) continue;
-
-		let isSupported = false;
-		const param = callback.field('parameters') || callback.field('parameter');
-		if (param) {
-			const destructured = param.findAll({
-				rule: {
-					any: [
-						{ kind: 'shorthand_property_identifier_pattern' },
-						{ kind: 'pair_pattern' },
-					],
-				},
-			});
-			if (
-				destructured.length > 0 &&
-				destructured.every((p) => {
-					const key =
-						p.is('pair_pattern') ? p.field('key')?.text() || '' : p.text();
-					return MODULE_EXPORTS[internalMod].has(key);
-				})
-			) {
-				isSupported = true;
-			}
-		}
-
-		const members = callback.findAll({
-			rule: { kind: 'member_expression' },
-		});
-		for (const m of members) {
-			const prop = m.field('property')?.text() || '';
-			if (MODULE_EXPORTS[internalMod].has(prop)) {
-				isSupported = true;
-				break;
-			}
-		}
+		const isSupported =
+			!!callback &&
+			(callback.is('arrow_function') || callback.is('function_expression')) &&
+			callbackUsesOnlyPublicExports(callback, MODULE_EXPORTS[internalMod]);
 
 		if (isSupported) {
-			edits.push(stringArg.replace("'node:http'"));
+			edits.push(stringArg.replace(nodeHttpSpecifier(stringArg)));
 		} else {
 			warn(
 				root,
