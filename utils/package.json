@@ -8,7 +8,7 @@
     "test": "node --import=./src/codemod-jssg-context.ts --import='./src/snapshots.ts' --test --experimental-test-coverage --test-coverage-include='src/**/*' --test-coverage-exclude='**/*.test.ts' './**/*.test.ts'"
   },
   "devDependencies": {
-    "@ast-grep/lang-bash": "^0.0.8",
+    "@ast-grep/lang-bash": "^0.0.9",
     "@ast-grep/lang-json": "^0.0.8",
     "@ast-grep/napi": "^0.51.4",
     "@codemod.com/jssg-types": "^1.6.3",
