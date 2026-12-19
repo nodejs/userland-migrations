@@ -1,0 +1,26 @@
+schema_version: "1.0"
+name: "@nodejs/crypto-cryptokey-to-keyobject"
+version: 1.0.0
+description: Wrap extractable `CryptoKey` arguments with `KeyObject.from()` in legacy `node:crypto` APIs (DEP0203)
+author: Samar-111
+license: MIT
+workflow: workflow.yaml
+category: migration
+repository: https://github.com/nodejs/userland-migrations
+
+targets:
+  languages:
+    - javascript
+    - typescript
+
+keywords:
+  - transformation
+  - migration
+  - crypto
+  - cryptokey
+  - keyobject
+  - nodejs
+
+registry:
+  access: public
+  visibility: public

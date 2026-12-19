@@ -1,0 +1,14 @@
+{
+  "name": "@nodejs/crypto-cryptokey-to-keyobject",
+  "type": "module",
+  "scripts": {
+    "test": "npx codemod jssg test -l typescript ./src/workflow.ts"
+  },
+  "devDependencies": {
+    "@codemod.com/jssg-types": "^1.6.3"
+  },
+  "dependencies": {
+    "@nodejs/codemod-utils": "*",
+    "dedent": "^1.7.1"
+  }
+}
