@@ -11,7 +11,7 @@
     "@ast-grep/lang-bash": "^0.0.9",
     "@ast-grep/lang-json": "^0.0.8",
     "@ast-grep/napi": "^0.51.4",
-    "@codemod.com/jssg-types": "^1.6.3",
+    "@codemod.com/jssg-types": "^1.7.0",
     "dedent": "^1.7.2"
   }
 }
