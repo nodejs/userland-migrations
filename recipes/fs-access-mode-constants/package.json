@@ -9,6 +9,6 @@
   },
   "devDependencies": {
     "@ast-grep/napi": "^0.51.4",
-    "@codemod.com/jssg-types": "^1.6.3"
+    "@codemod.com/jssg-types": "^1.7.0"
   }
 }

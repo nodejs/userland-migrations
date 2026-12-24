@@ -5,7 +5,7 @@
     "test": "npx codemod jssg test -l typescript --ignore-whitespace ./src/workflow.ts"
   },
   "devDependencies": {
-    "@codemod.com/jssg-types": "^1.6.3"
+    "@codemod.com/jssg-types": "^1.7.0"
   },
   "dependencies": {
     "@nodejs/codemod-utils": "*"
