@@ -206,21 +206,26 @@ function getDestructuredNames(
 }
 
 /**
- * Extract the first text argument from a function call
+ * Extract the text argument from a function call.
+ * Multiple arguments are joined with a space, as chalk does.
  */
-function getFirstCallArgument(call: SgNode<Js>): string | null {
+function getTextArgument(call: SgNode<Js>): string | null {
 	const args = call.field('arguments');
 
 	if (!args) return null;
 
 	const argsList = args.children().filter((c) => {
-		const excluded = [',', '(', ')'];
+		const excluded = [',', '(', ')', 'comment'];
 		return !excluded.includes(c.kind());
 	});
 
 	if (argsList.length === 0) return null;
 
-	return argsList[0].text();
+	if (argsList.length === 1 && !argsList[0].is('spread_element')) {
+		return argsList[0].text();
+	}
+
+	return `[${argsList.map((arg) => arg.text()).join(', ')}].join(" ")`;
 }
 
 /**
@@ -325,7 +330,7 @@ function processDestructuredImports(
 					continue;
 				}
 
-				const textArg = getFirstCallArgument(call);
+				const textArg = getTextArgument(call);
 
 				if (!textArg) continue;
 
@@ -344,7 +349,7 @@ function processDestructuredImports(
 					continue;
 				}
 
-				const textArg = getFirstCallArgument(call);
+				const textArg = getTextArgument(call);
 
 				if (!textArg) continue;
 
@@ -434,7 +439,7 @@ function processDefaultImports(
 			continue;
 		}
 
-		const textArg = getFirstCallArgument(call);
+		const textArg = getTextArgument(call);
 
 		if (!textArg) continue;
 
