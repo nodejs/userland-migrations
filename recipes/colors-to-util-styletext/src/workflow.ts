@@ -342,7 +342,7 @@ function replaceSafeCall(
 		return;
 	}
 
-	const textArg = getFirstCallArgument(call);
+	const textArg = getTextArgument(call);
 
 	if (!textArg) return;
 
@@ -476,6 +476,22 @@ function hasUnsupportedStyles(styles: string[]): boolean {
 /** Returns the first real argument for a colors/safe call. */
 function getFirstCallArgument(call: SgNode<Js>): string | null {
 	return getCallArguments(call)[0]?.text() ?? null;
+}
+
+/**
+ * Returns the text argument for a colors/safe call.
+ * Multiple arguments are joined with a space, as colors does.
+ */
+function getTextArgument(call: SgNode<Js>): string | null {
+	const args = getCallArguments(call).filter((arg) => !arg.is('comment'));
+
+	if (!args.length) return null;
+
+	if (args.length === 1 && !args[0].is('spread_element')) {
+		return args[0].text();
+	}
+
+	return `[${args.map((arg) => arg.text()).join(', ')}].join(" ")`;
 }
 
 /** Returns named call arguments. */
